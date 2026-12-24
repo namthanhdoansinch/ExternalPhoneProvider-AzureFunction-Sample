@@ -23,7 +23,47 @@ try {
         Assert (-not $provider.Settings.ContainsKey('EPP_PROVIDER_TENANT_ID') -and $provider.Languages -ceq 'javascript') 'Metadata can restrict runtimes without requiring an outbound OAuth authority.'
         Assert-Throws { Get-EppProvider -AssetDirectory $AssetDirectory -Provider Sample -EndpointRegion eu -NonInteractive } "does not support.*eu"
         $cyot = @(Get-EppProviderCatalog -AssetDirectory $SetupDirectory)
-        Assert (($cyot.id | Sort-Object) -join ',' -ceq 'infobip,soprano,telesign') 'Keep CYOT onboarding providers unchanged.'
+        Assert (($cyot.id | Sort-Object) -join ',' -ceq 'infobip,sinch-engage,soprano,telesign') 'Catalogue lists the built-in providers plus sinch-engage.'
+        # Sinch Engage (shipped apiKey profile): setup must accept it. providerName has to equal the catalog ID,
+        # which is how a display-style name like "Sinch Engage" once made setup reject the profile.
+        $engageDefinition = Get-EppProviderDefinition -AssetDirectory $SetupDirectory -Provider 'sinch-engage'
+        Assert ($engageDefinition.Id -ceq 'sinch-engage' -and $null -eq $engageDefinition.TenantId) 'Sinch Engage must load as an apiKey provider without a Security Store tenant.'
+        $engageName = $engageDefinition.Profile['deployment']['providerName']
+        Assert ($engageName -ceq 'sinch-engage') 'Sinch Engage providerName must equal its catalog ID.'
+        $engage = Get-EppProvider -AssetDirectory $SetupDirectory -Provider 'sinch-engage' -EndpointRegion global -NonInteractive
+        Assert ($null -eq $engage.TenantId -and -not $engage.Settings.ContainsKey('EPP_PROVIDER_TENANT_ID')) 'Sinch Engage must not require an OAuth tenant.'
+        Assert ($engage.Settings.EPP_PROVIDER_SMS_ENDPOINT -ceq $engageDefinition.Profile['deployment']['routes']['global']['smsEndpoint']) 'Sinch Engage settings must carry the profile endpoint.'
+        Assert ($engage.Settings.EPP_PROVIDER_TIMEOUT_MS -ceq '2000') 'Sinch Engage timeout must be 2000 ms to fit within Entra limits.'
+        $viaSettings = ConvertTo-EppProviderSettings -Profile $engageDefinition.Profile -Id $engageDefinition.Id -DisplayName $engageDefinition.DisplayName -EndpointRegion global -NonInteractive
+        Assert ($viaSettings.Settings.EPP_PROVIDER_SMS_ENDPOINT -ceq $engage.Settings.EPP_PROVIDER_SMS_ENDPOINT) 'Settings conversion must accept the Sinch Engage profile.'
+        $mismatched = ConvertTo-Json -Depth 20 $engageDefinition.Profile | ConvertFrom-Json -AsHashtable
+        $mismatched['deployment']['providerName'] = $engageDefinition.DisplayName
+        Assert-Throws { ConvertTo-EppProviderSettings -Profile $mismatched -Id $engageDefinition.Id -DisplayName $engageDefinition.DisplayName -EndpointRegion global -NonInteractive } 'providerName must match'
+        # Region choice (SINCH_ENGAGE_REGION): required, no default, only us, eu or au.
+        $regionField = $engage.EnvironmentVariables['SINCH_ENGAGE_REGION']
+        Assert ($regionField['required'] -and $regionField['source'] -ceq 'input' -and -not $regionField.Contains('default')) 'The Engage region must be a required input with no default.'
+        foreach ($region in @('us', 'eu', 'au')) {
+            $resolved = Get-EppProviderEnvironment -ProviderConfiguration $engage -Values @{ SINCH_ENGAGE_REGION = $region } -NonInteractive
+            Assert ($resolved.SINCH_ENGAGE_REGION -ceq $region) "Accept Engage region $region."
+        }
+        Assert-Throws { Get-EppProviderEnvironment -ProviderConfiguration $engage -NonInteractive } 'required in noninteractive'
+        foreach ($invalid in @('AU', 'Us', 'xx', '', ' au', 'au ', 'us,eu', "au`n", 'au.app.api.sinch.com', 'global')) {
+            Assert-Throws { Get-EppProviderEnvironment -ProviderConfiguration $engage -Values @{ SINCH_ENGAGE_REGION = $invalid } -NonInteractive } 'Invalid provider environment|required'
+        }
+        # Optional sender number: E.164 only, may be left empty, never required.
+        $sourceField = $engage.EnvironmentVariables['SINCH_ENGAGE_SOURCE_NUMBER']
+        Assert ($sourceField['source'] -ceq 'input' -and -not $sourceField['required'] -and $sourceField['validation']['type'] -ceq 'e164') 'The Engage sender number must be an optional E.164 input.'
+        $noSender = Get-EppProviderEnvironment -ProviderConfiguration $engage -Values @{ SINCH_ENGAGE_REGION = 'au' } -NonInteractive
+        Assert (-not $noSender.ContainsKey('SINCH_ENGAGE_SOURCE_NUMBER') -or -not $noSender['SINCH_ENGAGE_SOURCE_NUMBER']) 'The sender number is optional in unattended setup.'
+        $withSender = Get-EppProviderEnvironment -ProviderConfiguration $engage -Values @{ SINCH_ENGAGE_REGION = 'au'; SINCH_ENGAGE_SOURCE_NUMBER = '+61400000000' } -NonInteractive
+        Assert ($withSender.SINCH_ENGAGE_SOURCE_NUMBER -ceq '+61400000000') 'Accept an E.164 sender number.'
+        foreach ($invalid in @('61400000000', '+0400000000', '+61 400 000 000', 'abc', ' +61400000000', '+1234567890123456')) {
+            Assert-Throws { Get-EppProviderEnvironment -ProviderConfiguration $engage -Values @{ SINCH_ENGAGE_REGION = 'au'; SINCH_ENGAGE_SOURCE_NUMBER = $invalid } -NonInteractive } 'Invalid provider environment'
+        }
+        $keptRegion = Get-EppProviderEnvironment -ProviderConfiguration $engage -Existing @{ SINCH_ENGAGE_REGION = 'eu' } -NonInteractive
+        Assert ($keptRegion.SINCH_ENGAGE_REGION -ceq 'eu') 'A rerun keeps the chosen Engage region.'
+        $switched = Get-EppProviderEnvironment -ProviderConfiguration $engage -Existing @{ SINCH_ENGAGE_REGION = 'eu' } -Values @{ SINCH_ENGAGE_REGION = 'us' } -NonInteractive
+        Assert ($switched.SINCH_ENGAGE_REGION -ceq 'us') 'An explicit region replaces the retained one.'
         $sid = 'svc-1234'
         $values = @{ SAMPLE_SERVICE_ID = $sid }
         $resolved = Get-EppProviderEnvironment -ProviderConfiguration $provider -Values $values -NonInteractive
