@@ -1,0 +1,46 @@
+{
+  "deployment": {
+    "enabled": true,
+    "providerName": "sinch-engage",
+    "languages": [
+      "javascript"
+    ],
+    "supportedEndpointRegions": [
+      "global"
+    ],
+    "authentication": {
+      "mode": "apiKey",
+      "identityKeyVaultSecretName": "sinch-engage-api-key",
+      "keyVaultSecretName": "sinch-engage-api-secret"
+    },
+    "environmentVariables": {
+      "SINCH_ENGAGE_REGION": {
+        "displayName": "Sinch Engage region (us, eu or au)",
+        "description": "The Sinch Engage region your account is in. It decides which regional Engage host receives your messages. There is no default: choose the region your Engage account was created in.",
+        "source": "input",
+        "required": true,
+        "validation": {
+          "type": "pattern",
+          "pattern": "^(us|eu|au)$"
+        }
+      },
+      "SINCH_ENGAGE_SOURCE_NUMBER": {
+        "displayName": "Sinch Engage sender number (optional, E.164)",
+        "description": "A number registered to your Engage account, in international format such as +61400000000, used as the sender. Leave empty to use your account's default number.",
+        "source": "input",
+        "required": false,
+        "validation": {
+          "type": "e164"
+        }
+      }
+    },
+    "routes": {
+      "global": {
+        "smsEndpoint": "https://developers.app.sinch.com/docs/api/messages/send-messages",
+        "voiceEndpoint": "https://developers.app.sinch.com/docs/api/messages/send-messages",
+        "timeoutMilliseconds": 2000,
+        "retryIntervalSeconds": 30
+      }
+    }
+  }
+}

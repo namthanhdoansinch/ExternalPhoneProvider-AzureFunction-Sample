@@ -2,8 +2,12 @@ name: Function ZIPs
 
 on:
   pull_request:
+    branches: [main]
   push:
-    branches: [main, byot]
+    branches: [main]
+    tags:
+      - 'engage-v*'
+      - 'build-v*'
   workflow_dispatch:
 
 permissions:
@@ -20,145 +24,84 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.x'
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
+          node-version: '22.x'
       - name: Test JavaScript
         working-directory: javascript
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
-      - name: Test Python
-        working-directory: python
-        run: |
-          python -m pip install -r requirements.txt pytest
-          python -m pytest tests
-      - name: Test .NET
-        run: dotnet test dotnet/tests/Epp.Otp.Tests.csproj
-      - name: Build ZIPs
+      - name: Build provider-isolated Sinch ZIPs
         shell: pwsh
         run: |
-          ./package-javascript.ps1
-          ./package-dotnet.ps1
-          ./package-python.ps1
-      - name: Verify existing ZIPs are never overwritten
-        shell: pwsh
+          ./package-sinch-provider.ps1 -Provider sinch-engage
+          if (Test-Path -LiteralPath './javascript/src/functions/providers/sinch-build.js') {
+            ./package-sinch-provider.ps1 -Provider sinch-build
+          }
+      - name: Verify ZIPs and SHA-256 checksums
         run: |
-          $packages = @{
-            'package-javascript.ps1' = 'artifacts/javascript/released-package.zip'
-            'package-dotnet.ps1' = 'artifacts/dotnet/released-package.zip'
-            'package-python.ps1' = 'artifacts/python/released-package.zip'
-          }
-          foreach ($script in ($packages.Keys | Sort-Object)) {
-            $archive = (Resolve-Path -LiteralPath $packages[$script]).Path
-            $before = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-            $rejected = $false
-            try {
-              & (Join-Path $PWD $script) -OutputPath $archive
-            } catch {
-              if (-not $_.Exception.Message.StartsWith('Output already exists:')) { throw }
-              $rejected = $true
-            }
-            if (-not $rejected) { throw "$script did not reject an existing archive" }
-            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $before) {
-              throw "$script changed the existing archive"
-            }
-            Write-Host "$script rejected the existing output; SHA256 unchanged."
-          }
-      - name: Verify ZIPs and write checksums
-        shell: pwsh
-        run: |
-          $required = @{
-            javascript = @('host.json', 'src/functions/SendOtp.js', 'node_modules/@azure/functions/package.json')
-            dotnet = @('host.json', 'dotnet.dll', 'functions.metadata', 'worker.config.json')
-            python = @('host.json', 'function_app.py', 'requirements.txt', 'src/jwe.py', 'src/provider.py', '.python_packages/lib/site-packages/azure/functions/__init__.py')
-          }
-          $module = Import-Module ./setup/support/Epp.Setup.psm1 -Force -PassThru
-          foreach ($language in ($required.Keys | Sort-Object)) {
-            $name = 'released-package.zip'
-            $directory = Join-Path 'artifacts' $language
-            $path = Join-Path $directory $name
-            & $module { param($Path, $Language); Assert-EppArchive -Path $Path -Language $Language -Kind ready } (Resolve-Path $path).Path $language
-            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $path))
-            try {
-              $entries = @($zip.Entries.FullName)
-              foreach ($file in $required[$language]) {
-                if ($file -notin $entries) { throw "Missing $file in $language/$name" }
-              }
-              $privateEntries = @($entries | Where-Object { $_ -cne '.python_packages/lib/site-packages/certifi/cacert.pem' })
-              if ($privateEntries -match '(^|/)(local\.settings[^/]*|\.env[^/]*|\.git|\.venv|__pycache__)(/|$)|\.(pem|pfx|p12|key|publishsettings|pubxml)$') {
-                throw "Private files in $language/$name"
-              }
-            } finally { $zip.Dispose() }
-            '{0}  {1}' -f (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant(), $name |
-              Set-Content (Join-Path $directory 'SHA256SUMS.txt') -Encoding utf8
-          }
-      - name: Verify bundled Python dependencies and application imports
-        shell: pwsh
-        run: |
-          $temporary = Join-Path ([IO.Path]::GetTempPath()) ('epp-package-check-' + [guid]::NewGuid().ToString('N'))
-          try {
-            [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'artifacts/python/released-package.zip'), $temporary)
-            $env:PYTHONPATH = Join-Path $temporary '.python_packages/lib/site-packages'
-            Push-Location $temporary
-            try {
-              python -S -c "import azure.functions, azure.identity, azure.keyvault.secrets, requests, jwcrypto.jwe, function_app"
-              if ($LASTEXITCODE -ne 0) { throw 'Packaged Python dependencies or application could not be imported' }
-            } finally { Pop-Location }
-          } finally {
-            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
-          }
+          (cd artifacts/sinch-engage && sha256sum -c SHA256SUMS.txt)
+          if [ -d artifacts/sinch-build ]; then
+            (cd artifacts/sinch-build && sha256sum -c SHA256SUMS.txt)
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: function-zips
+          name: sinch-function-zips
           path: |
-            artifacts/javascript/released-package.zip
-            artifacts/javascript/SHA256SUMS.txt
-            artifacts/dotnet/released-package.zip
-            artifacts/dotnet/SHA256SUMS.txt
-            artifacts/python/released-package.zip
-            artifacts/python/SHA256SUMS.txt
+            artifacts/*/released-package.zip
+            artifacts/*/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
 
   publish:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/byot')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        language: [javascript, dotnet, python]
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: function-zips
+          name: sinch-function-zips
           path: artifacts
-      - name: Publish versioned ZIP downloads
+      - name: Publish provider-isolated GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
-          RUN_NUMBER: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          LANGUAGE: ${{ matrix.language }}
-          SOURCE_BRANCH: ${{ github.ref_name }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          prefix="epp-packages-"
-          asset="released-package.zip"
-          if [ "$SOURCE_BRANCH" = "byot" ]; then
-            prefix="byot-packages-"
-            asset="released-package-byot.zip"
-            mv "artifacts/${LANGUAGE}/released-package.zip" "artifacts/${LANGUAGE}/${asset}"
-            (cd "artifacts/${LANGUAGE}" && sha256sum "$asset" > SHA256SUMS.txt)
-          fi
-          tag="${prefix}${RUN_NUMBER}-${RUN_ATTEMPT}-${LANGUAGE}"
-          gh release create "$tag" "artifacts/${LANGUAGE}/${asset}" "artifacts/${LANGUAGE}/SHA256SUMS.txt" \
-            --target "$COMMIT_SHA" --title "EPP ${LANGUAGE} Function ZIP ${RUN_NUMBER}.${RUN_ATTEMPT}" \
+          set -euo pipefail
+          case "$TAG_NAME" in
+            engage-v*)
+              PROVIDER="sinch-engage"
+              TITLE="Sinch Engage SMS — ${TAG_NAME}"
+              GUIDE="docs/sinch-engage.md"
+              ;;
+            build-v*)
+              PROVIDER="sinch-build"
+              TITLE="Sinch Build (Conversation API) SMS — ${TAG_NAME}"
+              GUIDE="docs/sinch-build.md"
+              ;;
+            *)
+              echo "Unsupported release tag: ${TAG_NAME}" >&2
+              exit 1
+              ;;
+          esac
+
+          DIR="artifacts/${PROVIDER}"
+          test -f "${DIR}/released-package.zip"
+          (cd "$DIR" && sha256sum -c SHA256SUMS.txt)
+          SHA_LINE="$(cat "${DIR}/SHA256SUMS.txt")"
+
+          NOTES="$(printf '%s\n\n%s\n\n```powershell\n$repository = '\''%s'\''\n$revision   = '\''%s'\''\nInvoke-WebRequest -Uri "https://github.com/$repository/releases/download/%s/released-package.zip" -OutFile .\\released-package.zip\n(Get-FileHash .\\released-package.zip -Algorithm SHA256).Hash.ToLowerInvariant()\nInvoke-WebRequest -Uri "https://raw.githubusercontent.com/$repository/$revision/setup/Setup-Epp.ps1" -OutFile .\\Setup-Epp.ps1\n.\\Setup-Epp.ps1 -SourceRepository $repository -SourceRef $revision -Provider %s -Language javascript -PackagePath .\\released-package.zip\n```\n\nFull guide: `%s`. For support, open a Sinch Support ticket (do not use GitHub Issues).' \
+            "Provider-isolated JavaScript package for **${PROVIDER}** (commit \`${COMMIT_SHA}\`)." \
+            "SHA-256: \`${SHA_LINE}\`" \
+            "${GH_REPO}" "${COMMIT_SHA}" "${TAG_NAME}" "${PROVIDER}" "${GUIDE}")"
+
+          gh release create "$TAG_NAME" \
+            "${DIR}/released-package.zip" \
+            "${DIR}/SHA256SUMS.txt" \
+            --target "$COMMIT_SHA" \
+            --title "$TITLE" \
             --latest=false \
-            --notes "Packaged and tested from commit ${COMMIT_SHA} on branch ${SOURCE_BRANCH} for ${LANGUAGE} on Linux x64. Download ${asset} and verify this release's SHA256SUMS.txt. Configure the matching runtime, app settings, Key Vault access, and Easy Auth separately. No cloud deployment or live provider verification is performed."
+            --notes "$NOTES"
